@@ -5,8 +5,10 @@ import { bumpMetric, nextCode, Ticket, User } from "../models/index.js";
 import { validate, zPhone } from "../middleware/validate.js";
 import accountRouter from "./account.js";
 import adminRouter from "./admin/index.js";
+import astroRouter from "./astro.js";
 import authRouter from "./auth.js";
 import checkoutRouter from "./checkout.js";
+import consultRouter, { consultPublicRouter } from "./consult.js";
 import paymentsRouter from "./payments.js";
 import publicRouter from "./public.js";
 
@@ -17,6 +19,10 @@ r.use("/account", accountRouter);
 r.use("/checkout", checkoutRouter);
 r.use("/payments", paymentsRouter);
 r.use("/admin", adminRouter);
+// consultation add-on
+r.use("/astro", astroRouter);
+r.use(consultPublicRouter);
+r.use((req, res, next) => (/^\/(wallet|consult)(\/|$)/.test(req.path) ? consultRouter(req, res, next) : next()));
 
 /** Anonymous funnel / traffic counters (no personal data stored). */
 const eventsLimiter = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false, handler: (_q, res) => res.status(204).end() });

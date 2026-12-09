@@ -334,7 +334,7 @@ const paymentRow = (p) => ({
   processedAt: p.processedAt,
 });
 
-payments.get("/", validate({ query: zPage.extend({ status: str(40).optional(), kind: z.enum(["Puja", "Chadhava", "Store"]).optional(), from: z.string().date().optional(), to: z.string().date().optional() }) }), async (req, res) => {
+payments.get("/", validate({ query: zPage.extend({ status: str(40).optional(), kind: z.enum(["Puja", "Chadhava", "Store", "Wallet"]).optional(), from: z.string().date().optional(), to: z.string().date().optional() }) }), async (req, res) => {
   const q = req.valid.query;
   const pg = paging(q, { def: 100, max: 2000 });
   const f = { ...dateRange(q.from, q.to), status: { $ne: "Created" } };

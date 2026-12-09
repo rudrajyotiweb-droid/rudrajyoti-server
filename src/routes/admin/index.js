@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { requireAdmin } from "../../middleware/auth.js";
+import astroRouter from "./astro.js";
 import authRouter, { staffRouter } from "./auth.js";
 import catalogRouter from "./catalog.js";
 import contentRouter from "./content.js";
@@ -15,5 +16,6 @@ r.use(dashboardRouter);
 r.use(catalogRouter);
 r.use(operationsRouter);
 r.use(contentRouter);
+r.use(astroRouter); // consultation add-on
 
 export default r;

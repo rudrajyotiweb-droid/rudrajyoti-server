@@ -36,6 +36,9 @@ const userSchema = new Schema(
       default: () => ({}),
     },
     notes: { type: String, maxlength: 2000, default: "" },
+    // Consultation wallet (whole rupees). Changed ONLY with atomic $inc in services/wallet.js.
+    // No defaults on purpose: a stale user document saved elsewhere must never write a balance back.
+    wallet: sub({ balance: { type: Number, min: 0 } }),
     lastLoginAt: Date,
     deletedAt: Date,
   },

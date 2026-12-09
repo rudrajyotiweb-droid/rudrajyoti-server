@@ -92,8 +92,8 @@ export const Order = model("Order", orderSchema);
 const paymentSchema = new Schema(
   {
     orderId: { type: String, required: true, unique: true }, // gateway order id
-    kind: { type: String, enum: ["Puja", "Chadhava", "Store"], required: true, index: true },
-    refType: { type: String, enum: ["Booking", "Order"], required: true },
+    kind: { type: String, enum: ["Puja", "Chadhava", "Store", "Wallet"], required: true, index: true },
+    refType: { type: String, enum: ["Booking", "Order", "WalletRecharge"], required: true },
     ref: { type: Schema.Types.ObjectId, required: true, refPath: "refType", index: true },
     refCode: String,
     user: { type: Schema.Types.ObjectId, ref: "User", index: true },

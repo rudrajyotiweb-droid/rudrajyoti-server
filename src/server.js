@@ -2,6 +2,9 @@ import { env } from "./config/env.js";
 import { connectDB, disconnectDB } from "./config/db.js";
 import { createApp } from "./app.js";
 import { startJobs, stopJobs } from "./jobs/reconcile.js";
+import { startConsultJobs, stopConsultJobs } from "./jobs/consult.js";
+import { attachRealtime } from "./realtime/index.js";
+import { clearAllTimers } from "./services/consult.js";
 import { logger } from "./utils/logger.js";
 
 // Last-resort guards: log and keep serving instead of crashing on a stray promise.
@@ -13,6 +16,7 @@ process.on("uncaughtException", (err) => {
 
 const app = createApp();
 let server;
+let io;
 
 async function start() {
   try {
@@ -31,7 +35,9 @@ async function start() {
   });
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
+  io = attachRealtime(server);
   startJobs();
+  startConsultJobs();
 }
 
 let shuttingDown = false;
@@ -40,10 +46,13 @@ async function shutdown(signal, code = 0) {
   shuttingDown = true;
   logger.info({ signal }, "Shutting down gracefully");
   stopJobs();
+  stopConsultJobs();
+  clearAllTimers();
   const force = setTimeout(() => process.exit(code || 1), 10_000);
   force.unref();
   try {
-    if (server) await new Promise((r) => server.close(() => r()));
+    if (io) await new Promise((r) => io.close(() => r())); // also closes the HTTP server
+    else if (server) await new Promise((r) => server.close(() => r()));
     await disconnectDB();
   } finally {
     process.exit(code);

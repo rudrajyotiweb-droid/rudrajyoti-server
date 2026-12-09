@@ -1,7 +1,7 @@
 import express, { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { Booking, Order, Payment } from "../models/index.js";
+import { Booking, Order, Payment, User, WalletRecharge } from "../models/index.js";
 import { requireUser } from "../middleware/auth.js";
 import { paymentLimiter } from "../middleware/security.js";
 import { validate } from "../middleware/validate.js";
@@ -15,7 +15,17 @@ const r = Router();
 const zOrderId = z.string().trim().regex(/^[A-Za-z0-9_\-@.]{4,60}$/, "Invalid order id");
 
 async function view(p) {
-  const ref = p.refType === "Booking" ? await Booking.findById(p.ref, { code: 1, type: 1, status: 1, snapshot: 1 }).lean() : await Order.findById(p.ref, { code: 1, status: 1 }).lean();
+  const ref =
+    p.refType === "Booking"
+      ? await Booking.findById(p.ref, { code: 1, type: 1, status: 1, snapshot: 1 }).lean()
+      : p.refType === "WalletRecharge"
+        ? await WalletRecharge.findById(p.ref, { code: 1, status: 1, amount: 1, bonus: 1, returnTo: 1 }).lean()
+        : await Order.findById(p.ref, { code: 1, status: 1 }).lean();
+  // consultation add-on: the status page shows the new balance and can return to the consultation
+  const wallet =
+    p.refType === "WalletRecharge" && ref
+      ? { credited: ref.status === "Paid" ? ref.amount + (ref.bonus ?? 0) : 0, bonus: ref.bonus ?? 0, balance: (await User.findById(p.user, { "wallet.balance": 1 }).lean())?.wallet?.balance ?? 0, returnTo: ref.returnTo || undefined }
+      : undefined;
   return {
     orderId: p.orderId,
     status: p.status === "Captured" ? "success" : p.status === "Failed" ? "failed" : ["Refunded", "Partially refunded"].includes(p.status) ? "refunded" : "pending",
@@ -27,6 +37,7 @@ async function view(p) {
     amount: p.amount,
     method: p.method,
     message: p.status === "Failed" ? p.resultMsg || "Payment failed" : undefined,
+    ...(wallet ? { wallet } : {}),
   };
 }
 

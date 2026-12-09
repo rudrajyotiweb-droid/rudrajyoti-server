@@ -33,7 +33,7 @@ export function createApp() {
   const corsMw = cors({
     origin(origin, cb) {
       // no Origin header = same-origin, curl or server-to-server (Next.js SSR)
-      if (!origin || allowed.has(origin.replace(/\/+$/, ""))) return cb(null, true);
+      if (!origin || env.corsAllowAll || allowed.has(origin.replace(/\/+$/, ""))) return cb(null, true);
       cb(new ApiError(403, "Origin not allowed", { code: "CORS" }));
     },
     credentials: false,

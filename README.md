@@ -63,6 +63,27 @@ Responses are `{ data, meta? }`; errors are `{ error: { code, message, details? 
 
 **Media** — `GET /media/<key>` streams images and videos from GridFS with ETag, caching and HTTP Range (video seeking).
 
+## Astrologer consultations (chat · audio · video · wallet)
+
+Add-on described in `../ASTROLOGER_CONSULT_PROMPT.md`; design choices in `DECISIONS.md` (C-B1 … C-B18).
+
+| Script | What it does |
+|---|---|
+| `pnpm consult:sim` | End-to-end test on a throw-away **in-memory** MongoDB (your database is never touched): recharge → chat → per-minute billing → low balance → recharge mid-session → settlement → refunds → payouts, calls, timeouts, races, network drops, restart recovery, authorization, ledger invariant. First run downloads a MongoDB binary (~1 min). |
+| `pnpm seed:consult` | Development only: 8 demo astrologers (login `9000000010` … `9000000017`, password `Jyotish@2026`). `-- --phone 98xxxxxxxx` gives that devotee ₹500; `-- --remove` deletes the demo astrologers. |
+
+**Needs:** a MongoDB **replica set** (every Atlas cluster is one) because wallet moves use transactions; WebSockets on the API host (Socket.IO falls back to long-polling on a single instance); HTTPS on the sites for camera/microphone; `ASTROLOGER_URL`, `JWT_ASTRO_SECRET`, `DATA_ENC_KEY` and the Agora keys in `.env` (see `.env.example`). Create the Agora project in **Secured mode (App ID + App Certificate)**.
+
+**Public** — `GET /astrologers?q&skill&language&channel&online&sort&page`, `/astrologers/presence`, `/astrologers/:slug`, `/astrologers/:slug/reviews`, `/consult/config`.
+
+**Devotee** (Bearer devotee token) — `GET /wallet`, `/wallet/txns`; `POST /wallet/recharge { amount, returnTo? }` (returns the same `checkout` as other payments; `/payments/:orderId` then includes `wallet { credited, balance, returnTo }`), `/wallet/recharge/retry`; `POST /consult { astrologerId, channel, intake }`, `GET /consult/active`, `/consult/last-intake`, `/consult/history`, `/consult/:id`, `/consult/:id/messages?before`; `POST /consult/:id/cancel`, `/consult/:id/end`, `/consult/:id/media` (multipart `file`), `GET /consult/:id/rtc-token`, `POST /consult/:id/review`.
+
+**Astrologer** (`/astro`, Bearer astrologer token) — `POST /auth/login { identifier, password }`, `/auth/change-password`, `/auth/logout`; `GET/PATCH /me`, `GET /settings`, `GET/POST /presence`, `GET /dashboard`, `/sessions`, `/sessions/:id`, `/consult/active`, `/consult/:id`, `POST /consult/:id/accept|reject|end`, `GET /consult/:id/messages`, `POST /consult/:id/media`, `GET /consult/:id/rtc-token`, `GET /earnings`, `/earnings/txns`, `GET/POST /payouts`, `GET /reviews`, `POST /reviews/:id/reply`, `GET /notifications`, `POST /notifications/read-all`.
+
+**Admin** — `/admin/astrologers` (CRUD, `reset-password` → temp password shown once, `suspend`, `activate`, `:id/sessions`, `:id/reviews`), `/admin/consult/sessions` (+ `live`, `:id`, `:id/force-end`, `:id/refund`), `/admin/consult/dashboard`, `/admin/consult/reports`, `/admin/wallets` (+ `:id/txns`, `:id/adjust`), `/admin/wallet-recharges`, `/admin/payouts` (+ `approve|pay|reject`), `/admin/astrologer-reviews`, `GET/PUT /admin/settings/consultation`. `/admin/counts` also returns `liveSessions`, `payouts`, `astroReviews`.
+
+**Socket.IO** (`/socket.io`, `io(API_URL, { auth: { token } })`, devotee or astrologer token; no token = presence only). Client → server with ack (`{ …result }` or `{ error: { code, message } }`): `session:join`, `chat:send { sessionId, clientId, type, text?, media? }`, `chat:typing`, `chat:read { sessionId, upTo }`, `call:joined`, `call:left`. Server → client: `consult:incoming` (astrologer), `consult:accepted|rejected|missed|cancelled`, `session:started|tick|low_balance|extended|ended`, `peer:status`, `chat:message|typing|read`, `presence:update`, `wallet:updated`, `notification` (astrologer). A connect error with `data.code = "TOKEN_EXPIRED"` means: refresh the token and reconnect.
+
 ## Reliability & security
 
 - Fails fast on bad config; retries the DB connection; graceful shutdown on SIGINT/SIGTERM; `unhandledRejection` is logged instead of crashing; returns 503 while the DB is down.

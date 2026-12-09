@@ -17,6 +17,9 @@ export const validate =
       if (!result.success) {
         const details = result.error.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
         const first = details[0];
+        // text-guard refusals (phone numbers, abuse…) carry their own code and a message meant for people
+        const guarded = result.error.issues.find((i) => i.params?.guard);
+        if (guarded) return next(new ApiError(422, guarded.message, { code: guarded.params.guard, details }));
         return next(new ApiError(422, first ? `${first.path ? first.path + ": " : ""}${first.message}` : "Invalid input", { code: "VALIDATION_ERROR", details }));
       }
       req.valid[key] = result.data;

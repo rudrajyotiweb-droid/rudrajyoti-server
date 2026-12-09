@@ -67,3 +67,13 @@ export async function revokeSession(rawToken) {
 }
 
 export const revokeAllSessions = (userId) => Session.updateMany({ user: userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+
+/* ───────── Astrologer app (consultation add-on) ───────── */
+// Separate secret + audience so a devotee/admin token can never be used as an astrologer token.
+export const signAstro = (a) => jwt.sign({ sub: String(a._id), typ: "astro", v: a.tokenVersion ?? 0 }, env.JWT_ASTRO_SECRET, { expiresIn: env.JWT_ASTRO_TTL, issuer: ISSUER, audience: "astro" });
+
+export const verifyAstro = (token) => {
+  const p = jwt.verify(token, env.JWT_ASTRO_SECRET, { issuer: ISSUER, audience: "astro" });
+  if (p.typ !== "astro") throw ApiError.unauthorized("Invalid session", { code: "INVALID_TOKEN" });
+  return p;
+};

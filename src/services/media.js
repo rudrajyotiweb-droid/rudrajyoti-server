@@ -5,6 +5,7 @@
 import path from "node:path";
 import mongoose from "mongoose";
 import { ApiError } from "../utils/ApiError.js";
+import { verifySig } from "./secrets.js";
 import { randomToken, slugify } from "../utils/helpers.js";
 import { logger } from "../utils/logger.js";
 
@@ -86,6 +87,7 @@ export async function deleteByKey(key) {
 export async function listMedia({ kind, prefix, skip = 0, limit = 60 } = {}) {
   const q = {};
   if (kind) q["metadata.kind"] = kind;
+  if (!prefix) q.filename = { $not: /^private\// }; // consultation chat images never show in the media library
   if (prefix) q.filename = { $regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` };
   const [items, total] = await Promise.all([files().find(q).sort({ uploadDate: -1 }).skip(skip).limit(limit).toArray(), files().countDocuments(q)]);
   return {
@@ -100,6 +102,12 @@ export async function serveMedia(req, res, next) {
     const raw = Array.isArray(req.params.key) ? req.params.key.join("/") : String(req.params.key ?? "");
     const key = decodeURIComponent(raw).replace(/^\/+/, "");
     if (!key || key.includes("..") || key.length > 300) throw ApiError.notFound("File not found");
+    // private files (consultation chat images) need a valid, unexpired signature from privateMediaUrl()
+    const isPrivate = key.startsWith("private/");
+    if (isPrivate) {
+      const exp = Number(req.query?.e);
+      if (!Number.isInteger(exp) || exp * 1000 < Date.now() || !verifySig(`${key}|${exp}`, req.query?.s)) throw ApiError.notFound("File not found");
+    }
 
     const file = await files().findOne({ filename: key }, { sort: { uploadDate: -1 } });
     if (!file) throw ApiError.notFound("File not found");
@@ -109,7 +117,8 @@ export async function serveMedia(req, res, next) {
     res.setHeader("ETag", etag);
     res.setHeader("Content-Type", type);
     res.setHeader("Accept-Ranges", "bytes");
-    res.setHeader("Cache-Control", key.startsWith("uploads/") ? "public, max-age=31536000, immutable" : "public, max-age=86400, stale-while-revalidate=604800");
+    res.setHeader("Cache-Control", isPrivate ? "private, max-age=3600" : key.startsWith("uploads/") ? "public, max-age=31536000, immutable" : "public, max-age=86400, stale-while-revalidate=604800");
+    if (isPrivate) res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     if (type === "image/svg+xml") res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
     if (req.headers["if-none-match"] === etag) return res.status(304).end();

@@ -22,6 +22,7 @@ export async function connectDB({ retries = 5 } = {}) {
         autoIndex: true,
       });
       logger.info({ db: mongoose.connection.name }, "MongoDB connected");
+      await detectTransactions();
       return mongoose.connection;
     } catch (err) {
       logger.error({ err: err.message, attempt }, "MongoDB connection failed");
@@ -40,3 +41,20 @@ export async function disconnectDB() {
 }
 
 export const dbReady = () => mongoose.connection.readyState === 1;
+
+/**
+ * Wallet money moves (consultation add-on) use multi-document transactions, which need a replica set
+ * (every MongoDB Atlas cluster is one). On a standalone server the wallet refuses to move money
+ * instead of risking a half-applied change; the rest of the API is unaffected.
+ */
+let txSupported = false;
+async function detectTransactions() {
+  try {
+    const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+    txSupported = !!(hello.setName || hello.msg === "isdbgrid");
+  } catch {
+    txSupported = false;
+  }
+  if (!txSupported) logger.error("MongoDB is not a replica set — wallet and consultation billing are disabled (use Atlas or a replica set).");
+}
+export const transactionsSupported = () => txSupported;

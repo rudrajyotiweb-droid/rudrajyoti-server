@@ -1,5 +1,5 @@
-import { Admin, User } from "../models/index.js";
-import { verifyAdmin, verifyUserAccess } from "../services/tokens.js";
+import { Admin, Astrologer, User } from "../models/index.js";
+import { verifyAdmin, verifyAstro, verifyUserAccess } from "../services/tokens.js";
 import { ApiError } from "../utils/ApiError.js";
 
 const bearer = (req) => {
@@ -56,3 +56,24 @@ export const allow =
     if (req.admin.role === "super_admin" || roles.includes(req.admin.role)) return next();
     next(ApiError.forbidden());
   };
+
+/**
+ * Requires a signed-in, active astrologer (astrologer app). Sets req.astro (mongoose doc).
+ * Until the temporary password is changed only /me, /auth/* and /settings are reachable.
+ */
+export async function requireAstrologer(req, _res, next) {
+  const token = bearer(req);
+  if (!token) return next(ApiError.unauthorized());
+  const payload = verifyAstro(token);
+  const a = await Astrologer.findById(payload.sub);
+  if (!a || a.deletedAt) return next(ApiError.unauthorized("Account not found", { code: "INVALID_TOKEN" }));
+  if ((a.tokenVersion ?? 0) !== (payload.v ?? 0)) return next(ApiError.unauthorized("Session expired, please sign in again", { code: "TOKEN_EXPIRED" }));
+  if (a.status !== "Active") return next(ApiError.unauthorized("Your account is suspended. Please contact Rudra Jyoti.", { code: "SUSPENDED" }));
+  req.astro = a;
+  next();
+}
+
+export function requirePasswordChanged(req, _res, next) {
+  if (req.astro?.mustChangePassword) return next(ApiError.forbidden("Please change your temporary password first", { code: "MUST_CHANGE_PASSWORD" }));
+  next();
+}

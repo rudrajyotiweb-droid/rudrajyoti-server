@@ -67,7 +67,7 @@ const notificationSchema = new Schema(
     user: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     title: { type: String, required: true },
     body: { type: String, default: "" },
-    kind: { type: String, enum: ["booking", "order", "video", "offer", "support", "system"], default: "system" },
+    kind: { type: String, enum: ["booking", "order", "video", "offer", "support", "system", "consult", "wallet"], default: "system" },
     link: String,
     read: { type: Boolean, default: false },
   },

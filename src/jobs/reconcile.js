@@ -10,6 +10,7 @@ import { dbReady } from "../config/db.js";
 import { Chadhava, Payment, Puja } from "../models/index.js";
 import { applyResult, syncPayment } from "../services/payments.js";
 import { refundStatus } from "../services/payu.js";
+import { reconcileRecharges, restoreAfterFailedRefund } from "../services/walletRecharge.js";
 import { logger } from "../utils/logger.js";
 
 const MIN = 60_000;
@@ -56,6 +57,7 @@ async function pollRefunds() {
             // give the money back to the refundable balance so the admin can retry
             await Payment.updateOne({ _id: p._id }, { $inc: { refundedAmount: -rf.amount }, $set: { status: p.refundedAmount - rf.amount > 0 ? "Partially refunded" : "Captured" } });
             logger.error({ orderId: p.orderId, refId: rf.refId }, "Refund failed at PayU");
+            if (p.refType === "WalletRecharge") await restoreAfterFailedRefund(p, rf.refId);
           }
         }
       } catch (err) {
@@ -69,7 +71,7 @@ async function runOnce() {
   if (running || !dbReady()) return;
   running = true;
   try {
-    for (const step of [closeExpired, reconcilePayments, pollRefunds]) {
+    for (const step of [closeExpired, reconcilePayments, pollRefunds, reconcileRecharges]) {
       try {
         await step();
       } catch (err) {

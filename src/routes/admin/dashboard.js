@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { Booking, Chadhava, Metric, Order, Payment, Product, Puja, Review, Ticket, User } from "../../models/index.js";
+import { AstrologerReview, Booking, Chadhava, ConsultSession, Metric, Order, Payment, Payout as AstroPayout, Product, Puja, Review, Ticket, User } from "../../models/index.js";
 import { validate } from "../../middleware/validate.js";
 
 const r = Router();
@@ -15,7 +15,7 @@ const LIVE_ORDER = { $nin: ["Pending Payment", "Payment Failed", "Cancelled"] };
 async function revenueSeries(days) {
   const from = new Date(istStart().getTime() - (days - 1) * DAY);
   const rows = await Payment.aggregate([
-    { $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: { $gte: from } } },
+    { $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: { $gte: from }, kind: { $ne: "Wallet" } } },
     { $group: { _id: { d: { $dateToString: { format: "%Y-%m-%d", date: "$processedAt", timezone: "+05:30" } }, k: "$kind" }, amount: { $sum: { $subtract: ["$amount", "$refundedAmount"] } } } },
   ]);
   const map = new Map(rows.map((x) => [`${x._id.d}|${x._id.k}`, x.amount]));
@@ -35,7 +35,7 @@ async function revenueSeries(days) {
 async function windowStats(from, to) {
   const range = { $gte: from, $lt: to };
   const [rev, bookings, orders, users, started] = await Promise.all([
-    Payment.aggregate([{ $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: range } }, { $group: { _id: null, amount: { $sum: { $subtract: ["$amount", "$refundedAmount"] } }, n: { $sum: 1 } } }]),
+    Payment.aggregate([{ $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: range, kind: { $ne: "Wallet" } } }, { $group: { _id: null, amount: { $sum: { $subtract: ["$amount", "$refundedAmount"] } }, n: { $sum: 1 } } }]),
     Booking.countDocuments({ paidAt: range }),
     Order.countDocuments({ createdAt: range, status: LIVE_ORDER }),
     User.countDocuments({ createdAt: range }),
@@ -119,13 +119,17 @@ r.get("/alerts", async (_req, res) => res.json({ data: await buildAlerts() }));
 
 /** Sidebar badge counts. */
 r.get("/counts", async (_req, res) => {
-  const [bookings, orders, tickets, reviews] = await Promise.all([
+  const [bookings, orders, tickets, reviews, liveSessions, payouts, astroReviews] = await Promise.all([
     Booking.countDocuments({ status: "Booked" }),
     Order.countDocuments({ status: { $in: ["Placed", "Return requested"] } }),
     Ticket.countDocuments({ status: "Open" }),
     Review.countDocuments({ status: "Pending" }),
+    // consultation add-on badges
+    ConsultSession.countDocuments({ status: "active" }),
+    AstroPayout.countDocuments({ status: { $in: ["Requested", "Approved"] } }),
+    AstrologerReview.countDocuments({ status: "Pending" }),
   ]);
-  res.json({ data: { bookings, orders, tickets, reviews } });
+  res.json({ data: { bookings, orders, tickets, reviews, liveSessions, payouts, astroReviews } });
 });
 
 /* ───────── Reports ───────── */
@@ -138,10 +142,10 @@ r.get("/reports", validate({ query: z.object({ months: z.coerce.number().int().m
 
   const [rows, kinds, funnelRows, sourceRows, paidBookings, startedBookings, chadhavaTop] = await Promise.all([
     Payment.aggregate([
-      { $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: { $gte: start } } },
+      { $match: { status: { $in: ["Captured", "Partially refunded"] }, processedAt: { $gte: start }, kind: { $ne: "Wallet" } } },
       { $group: { _id: { m: { $dateToString: { format: "%Y-%m", date: "$processedAt", timezone: "+05:30" } }, k: "$kind" }, amount: { $sum: { $subtract: ["$amount", "$refundedAmount"] } } } },
     ]),
-    Payment.aggregate([{ $match: { status: { $in: ["Captured", "Partially refunded", "Refunded"] }, processedAt: { $gte: start } } }, { $group: { _id: "$kind", amount: { $sum: "$amount" }, refunded: { $sum: "$refundedAmount" }, n: { $sum: 1 } } }]),
+    Payment.aggregate([{ $match: { status: { $in: ["Captured", "Partially refunded", "Refunded"] }, processedAt: { $gte: start }, kind: { $ne: "Wallet" } } }, { $group: { _id: "$kind", amount: { $sum: "$amount" }, refunded: { $sum: "$refundedAmount" }, n: { $sum: 1 } } }]),
     Metric.aggregate([{ $match: { day: { $gte: new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10) }, key: { $regex: "^funnel:" } } }, { $group: { _id: "$key", n: { $sum: "$n" } } }]),
     Metric.aggregate([{ $match: { day: { $gte: new Date(Date.now() - 30 * DAY).toISOString().slice(0, 10) }, key: { $regex: "^source:" } } }, { $group: { _id: "$key", n: { $sum: "$n" } } }]),
     Booking.countDocuments({ type: "puja", paidAt: { $gte: new Date(Date.now() - 30 * DAY) } }),
