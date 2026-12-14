@@ -15,12 +15,13 @@
  *  - in-process timers make it punctual, the job (consultJobs.js) makes it restart-safe.
  */
 import { env } from "../config/env.js";
-import { Astrologer, AstrologerReview, ChatMessage, ConsultSession, nextCode } from "../models/index.js";
+import { Astrologer, AstrologerReview, ChatMessage, ConsultSession, ConsultWait, nextCode } from "../models/index.js";
 import { emit, room } from "../realtime/hub.js";
 import { ApiError } from "../utils/ApiError.js";
 import { logger } from "../utils/logger.js";
 import { channelFor } from "./agora.js";
 import { notifyAstro } from "./astroNotify.js";
+import { queueChanged, serveQueue } from "./consultQueue.js";
 import { getConsultSettings } from "./consultSettings.js";
 import * as V from "./consultViews.js";
 import { notifyUser } from "./notify.js";
@@ -64,6 +65,16 @@ export async function broadcastPresence(astrologerId) {
   if (a) emit(room.presence, "presence:update", { astrologerId: sid(a._id), presence: V.presenceView(a) });
 }
 
+/**
+ * Sets `presence.busy` (live session) and `presence.ringing` (request not answered yet) from the
+ * astrologer's open session, so the flags can never drift from the sessions themselves.
+ */
+export async function syncBusy(astrologerId) {
+  const open = await ConsultSession.findOne({ astrologer: astrologerId, open: true }, { status: 1 }).lean();
+  await Astrologer.updateOne({ _id: astrologerId }, { $set: { "presence.busy": open?.status === "active", "presence.ringing": open?.status === "requested" } });
+  broadcastPresence(astrologerId).catch(() => {});
+}
+
 /* ───────── chat system messages ───────── */
 export async function systemMessage(s, text) {
   if (s.channel !== "chat") return;
@@ -96,10 +107,25 @@ export async function requestConsult({ user, astrologerId, channel, intake }) {
   if (!ch?.enabled || !(ch.rate > 0)) throw ApiError.badRequest("This astrologer does not offer this type of consultation", { code: "CHANNEL_OFF" });
   const p = V.presenceView(a);
   if (!p.online || !p[channel]) throw ApiError.conflict(`${name} is offline right now. Please choose another astrologer.`, { code: "ASTROLOGER_OFFLINE" });
-  if (p.busy) throw ApiError.conflict(`${name} is in another consultation. Please try again in a few minutes.`, { code: "ASTROLOGER_BUSY" });
+  const canWait = !!cfg.waitlistEnabled;
+  // devotees already in the waiting list go first: nobody can skip the line while it is being served
+  // (devotees whose site is closed keep their place but do not block a free astrologer)
+  if (p.busy || (await ConsultWait.exists({ astrologer: a._id, $or: [{ status: "called" }, { status: "waiting", goneAt: null }] })))
+    throw ApiError.conflict(canWait ? `${name} is in another consultation. You can join the waiting list.` : `${name} is in another consultation. Please try again in a few minutes.`, { code: "ASTROLOGER_BUSY", details: { canWait, waitMin: p.waitMin } });
+  const mine = await ConsultWait.findOne({ user: user._id, open: true }, { astrologer: 1 }).lean();
+  if (mine) throw ApiError.conflict("You are in a waiting list. Leave it first to start another consultation.", { code: "IN_WAITLIST" });
 
-  const rate = ch.rate;
-  const balance = await userBalance(user._id);
+  return createRequest({ a, userId: user._id, userName: V.firstName(user.name || intake.name), channel, intake, cfg });
+}
+
+/**
+ * Creates the ringing request and alerts the astrologer. Used for direct requests and for the next
+ * devotee of a waiting list. Throws LOW_BALANCE / SESSION_OPEN / ASTROLOGER_BUSY.
+ */
+export async function createRequest({ a, userId, userName, channel, intake, cfg }) {
+  const name = V.displayName(a);
+  const rate = a.channels[channel].rate;
+  const balance = await userBalance(userId);
   const need = rate * cfg.minMinutesToStart;
   if (balance < need)
     throw new ApiError(409, `You need at least ₹${need} (${cfg.minMinutesToStart} min) in your wallet to start`, { code: "LOW_BALANCE", details: { need, balance, shortBy: need - balance, rate } });
@@ -107,7 +133,7 @@ export async function requestConsult({ user, astrologerId, channel, intake }) {
   const now = Date.now();
   const doc = new ConsultSession({
     code: await nextCode("CS"),
-    user: user._id,
+    user: userId,
     astrologer: a._id,
     channel,
     status: "requested",
@@ -115,7 +141,7 @@ export async function requestConsult({ user, astrologerId, channel, intake }) {
     rate,
     commissionPercent: a.commissionPercent ?? cfg.defaultCommissionPercent,
     intake,
-    userName: V.firstName(user.name || intake.name) || "Devotee",
+    userName: userName || "Devotee",
     requestedAt: new Date(now),
     expiresAt: new Date(now + cfg.ringTimeoutSec * 1000),
   });
@@ -124,12 +150,14 @@ export async function requestConsult({ user, astrologerId, channel, intake }) {
     await doc.save();
   } catch (err) {
     if (err?.code === 11000 && err.keyPattern?.user) throw ApiError.conflict("You already have a consultation in progress", { code: "SESSION_OPEN" });
-    if (err?.code === 11000 && err.keyPattern?.astrologer) throw ApiError.conflict(`${name} is taking another request. Please try again in a minute.`, { code: "ASTROLOGER_BUSY" });
+    if (err?.code === 11000 && err.keyPattern?.astrologer) throw ApiError.conflict(`${name} is taking another request. Please try again in a minute.`, { code: "ASTROLOGER_BUSY", details: { canWait: !!cfg.waitlistEnabled } });
     throw err;
   }
 
   schedule(doc._id, doc.expiresAt.getTime(), () => closeSession(doc._id, { requestedStatus: "missed", endReason: "timeout", endedBy: "system", where: { status: "requested" } }));
-  const repeat = !!(await ConsultSession.exists({ user: user._id, astrologer: a._id, status: "ended" }));
+  await syncBusy(a._id); // everyone now sees the astrologer as busy while it rings
+  queueChanged(a._id);
+  const repeat = !!(await ConsultSession.exists({ user: userId, astrologer: a._id, status: "ended" }));
   emit(room.astro(a._id), "consult:incoming", V.incomingView(doc, { maxMinutes: Math.floor(balance / rate), repeat }));
   return doc;
 }
@@ -146,8 +174,8 @@ export async function acceptConsult(astrologerId, id) {
     throw ApiError.conflict(x.status === "cancelled" ? "The devotee cancelled this request" : "This request is no longer available", { code: "REQUEST_GONE" });
   }
   clearTimer(id);
-  await Astrologer.updateOne({ _id: astrologerId }, { $set: { "presence.busy": true } });
-  broadcastPresence(astrologerId).catch(() => {});
+  await syncBusy(astrologerId);
+  queueChanged(astrologerId);
   emit(room.user(s.user), "consult:accepted", { sessionId: sid(s._id) });
   emit(room.astro(astrologerId), "consult:accepted", { sessionId: sid(s._id) }); // closes the modal on the astrologer's other devices
 
@@ -194,6 +222,7 @@ async function startBilling(id) {
   const payload = { sessionId: sid(id), startedAt: fresh.startedAt.toISOString(), remainingSec: remaining };
   emit(room.user(fresh.user), "session:started", { ...payload, rate: fresh.rate, maxMinutes: Math.floor(remaining / unitSec()) });
   emit(room.astro(fresh.astrologer), "session:started", { ...payload, rate: fresh.rate, maxMinutes: Math.floor(remaining / unitSec()) });
+  queueChanged(fresh.astrologer);
   await systemMessage(fresh, "Consultation started");
 }
 
@@ -241,6 +270,7 @@ async function afterCharge(s, balance) {
   emit(room.user(s.user), "session:tick", { sessionId: id, elapsedSec: V.durationSec(s), minutesBilled: s.minutesBilled, amount, remainingSec: remaining, balance });
   emit(room.user(s.user), "wallet:updated", { balance });
   emit(room.astro(s.astrologer), "session:tick", { sessionId: id, elapsedSec: V.durationSec(s), minutesBilled: s.minutesBilled, remainingSec: remaining, earningSoFar: V.earningOf(amount, s.commissionPercent) });
+  queueChanged(s.astrologer); // wait estimates move with every minute
 
   if (remaining <= cfg.lowBalanceWarnMinutes * unitSec() && !s.lowBalanceAt) {
     const marked = await ConsultSession.updateOne({ _id: s._id, lowBalanceAt: null }, { $set: { lowBalanceAt: new Date() } });
@@ -255,6 +285,9 @@ async function afterCharge(s, balance) {
 /** Called after any credit to a devotee wallet: tells the room and extends a live session. */
 export async function onWalletCredited(userId, balance) {
   emit(room.user(userId), "wallet:updated", { balance });
+  // a waiting devotee's longer budget pushes back the estimates of those behind them
+  const w = await ConsultWait.findOne({ user: userId, open: true }, { astrologer: 1 }).lean();
+  if (w) queueChanged(w.astrologer);
   const s = await ConsultSession.findOne({ user: userId, status: "active", startedAt: { $ne: null } }).lean();
   if (!s) return;
   const cfg = await getConsultSettings();
@@ -262,6 +295,7 @@ export async function onWalletCredited(userId, balance) {
   if (s.lowBalanceAt && remaining > cfg.lowBalanceWarnMinutes * unitSec()) await ConsultSession.updateOne({ _id: s._id }, { $unset: { lowBalanceAt: 1 } });
   emit(room.user(s.user), "session:extended", { sessionId: sid(s._id), remainingSec: remaining, balance });
   emit(room.astro(s.astrologer), "session:extended", { sessionId: sid(s._id), remainingSec: remaining });
+  queueChanged(s.astrologer);
   await systemMessage(s, `Wallet recharged · ${minutesText(remaining)} available`);
 }
 
@@ -290,10 +324,9 @@ export async function closeSession(id, { endReason, endedBy, endNote, requestedS
 }
 
 async function afterClose(s, prev) {
-  if (prev === "active") {
-    await Astrologer.updateOne({ _id: s.astrologer }, { $set: { "presence.busy": false } });
-    broadcastPresence(s.astrologer).catch(() => {});
-  }
+  await syncBusy(s.astrologer);
+  // the astrologer is free: ring the next devotee in the waiting list (if any)
+  serveQueue(s.astrologer).catch((err) => logger.error({ err, astrologerId: sid(s.astrologer) }, "Waiting list step failed"));
   let final = s;
   if (s.status === "ended") {
     try {
@@ -450,6 +483,8 @@ export async function recoverOnBoot() {
     }
   }
   await Astrologer.updateMany({ "presence.online": true, "presence.goneAt": null }, { $set: { "presence.goneAt": now } });
-  const busy = (await ConsultSession.find({ status: "active" }, { astrologer: 1 }).lean()).map((s) => s.astrologer);
-  await Astrologer.updateMany({ "presence.busy": true, _id: { $nin: busy } }, { $set: { "presence.busy": false } });
+  // busy / ringing flags from the sessions themselves
+  const open = await ConsultSession.find({ open: true }, { astrologer: 1 }).lean();
+  const flagged = await Astrologer.find({ $or: [{ "presence.busy": true }, { "presence.ringing": true }] }, { _id: 1 }).lean();
+  for (const id of new Set([...open, ...flagged].map((x) => sid(x.astrologer ?? x._id)))) await syncBusy(id).catch(() => {});
 }

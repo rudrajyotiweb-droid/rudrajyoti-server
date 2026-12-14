@@ -14,6 +14,7 @@ import { validate, zIdParam, zPage } from "../middleware/validate.js";
 import { rtcToken } from "../services/agora.js";
 import { astroNotificationView } from "../services/astroNotify.js";
 import { acceptConsult, broadcastPresence, closeSession } from "../services/consult.js";
+import { astroQueue, serveQueue } from "../services/consultQueue.js";
 import { guardRefine } from "../services/textGuard.js";
 import { chatUpload, saveChatImage } from "../services/consultMedia.js";
 import { astroAppSettings, getConsultSettings } from "../services/consultSettings.js";
@@ -89,6 +90,7 @@ r.post("/auth/change-password", authLimiter, validate({ body: z.object({ current
 r.post("/auth/logout", async (req, res) => {
   await Astrologer.updateOne({ _id: req.astro._id }, { $set: { "presence.online": false, "presence.chat": false, "presence.audio": false, "presence.video": false, "presence.lastSeenAt": new Date() } });
   broadcastPresence(req.astro._id).catch(() => {});
+  serveQueue(req.astro._id).catch(() => {}); // offline: the waiting list is closed
   res.json({ data: { ok: true } });
 });
 
@@ -119,8 +121,12 @@ r.post("/presence", validate({ body: z.object({ online: z.boolean(), chat: z.boo
   const update = b.online && roomSize(room.astro(a._id)) === 0 ? { $set: { ...set, "presence.goneAt": new Date() } } : { $set: set, $unset: { "presence.goneAt": 1 } };
   const fresh = await Astrologer.findByIdAndUpdate(a._id, update, { new: true }).lean();
   broadcastPresence(a._id).catch(() => {});
+  serveQueue(a._id).catch(() => {}); // offline → list closed; channel switched off → those devotees told
   res.json({ data: presenceOf(fresh) });
 });
+
+/** Devotees waiting for this astrologer, in order (first names only). */
+r.get("/queue", async (req, res) => res.json({ data: await astroQueue(req.astro._id) }));
 
 /* ───────── Dashboard ───────── */
 r.get("/dashboard", async (req, res) => {

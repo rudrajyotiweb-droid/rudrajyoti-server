@@ -9,6 +9,7 @@ import { env } from "../config/env.js";
 import { dbReady, transactionsSupported } from "../config/db.js";
 import { Astrologer, ConsultSession } from "../models/index.js";
 import { broadcastPresence, chargeDue, closeSession, hasTimer, recoverOnBoot, settle } from "../services/consult.js";
+import { runQueueJob } from "../services/consultQueue.js";
 import { getConsultSettings } from "../services/consultSettings.js";
 import { logger } from "../utils/logger.js";
 
@@ -79,6 +80,9 @@ export async function runConsultJobOnce() {
       },
       "presence",
     );
+
+    // waiting lists: serve free astrologers, close lists of offline ones, drop devotees away too long
+    await runQueueJob(now).catch((err) => logger.error({ err }, "Waiting list job failed"));
   } catch (err) {
     logger.error({ err }, "Consultation job failed");
   } finally {

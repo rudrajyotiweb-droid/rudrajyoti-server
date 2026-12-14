@@ -52,6 +52,11 @@ const astrologerSchema = new Schema(
         audio: { type: Boolean, default: false },
         video: { type: Boolean, default: false },
         busy: { type: Boolean, default: false },
+        /** a request is ringing (not accepted yet); shown to devotees as busy */
+        ringing: { type: Boolean, default: false },
+        /** devotees in the waiting list, and when the last of them is expected to start (services/consultQueue.js) */
+        waiting: { type: Number, default: 0 },
+        freeAt: Date,
         lastSeenAt: Date,
         goneAt: Date,
       }),
@@ -199,6 +204,32 @@ consultSessionSchema.index({ user: 1, createdAt: -1 });
 consultSessionSchema.index({ astrologer: 1, createdAt: -1 });
 consultSessionSchema.index({ createdAt: -1 });
 export const ConsultSession = model("ConsultSession", consultSessionSchema);
+
+/* ───────── Waiting list (devotees queued for a busy astrologer, first come first served) ───────── */
+export const WAIT_END_REASONS = ["left", "offline", "low_balance", "unavailable", "expired", "disconnected", "disabled", "busy_elsewhere"];
+const consultWaitSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    astrologer: { type: Schema.Types.ObjectId, ref: "Astrologer", required: true },
+    channel: { type: String, enum: CHANNELS, required: true },
+    intake: { type: Intake, default: () => ({}) },
+    userName: { type: String, default: "" },
+    /** waiting → called (a consultation request was created for them) | left | removed */
+    status: { type: String, enum: ["waiting", "called", "left", "removed"], default: "waiting" },
+    /** true while waiting/called; unset afterwards. Backs "one waiting list per devotee". */
+    open: { type: Boolean },
+    etaAt: Date, // estimated start of their turn (recomputed on every queue change)
+    goneAt: Date, // when the devotee's last socket dropped (cleared on reconnect); skipped while set
+    session: { type: Schema.Types.ObjectId, ref: "ConsultSession" },
+    endReason: { type: String, enum: WAIT_END_REASONS },
+    endedAt: Date,
+  },
+  { timestamps: true },
+);
+consultWaitSchema.index({ user: 1 }, { unique: true, partialFilterExpression: { open: true }, name: "one_wait_per_user" });
+consultWaitSchema.index({ astrologer: 1, status: 1, createdAt: 1 });
+consultWaitSchema.index({ status: 1, goneAt: 1 });
+export const ConsultWait = model("ConsultWait", consultWaitSchema);
 
 /* ───────── Chat ───────── */
 const chatMessageSchema = new Schema(

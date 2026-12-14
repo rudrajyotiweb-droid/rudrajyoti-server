@@ -7,6 +7,7 @@ import { Server } from "socket.io";
 import { env } from "../config/env.js";
 import { Astrologer, ConsultSession, User } from "../models/index.js";
 import { broadcastPresence, markBack, markGone } from "../services/consult.js";
+import { waitBack, waitGone } from "../services/consultQueue.js";
 import { incomingView } from "../services/consultViews.js";
 import { logger } from "../utils/logger.js";
 import { socketAuth } from "./auth.js";
@@ -66,6 +67,7 @@ async function onConnection(socket) {
   if (role === "user") {
     socket.join(room.presence);
     await markBack("user", id);
+    await waitBack(id);
     return;
   }
 
@@ -82,7 +84,10 @@ async function onConnection(socket) {
 
 async function onLeave(role, id) {
   if (role === "user") {
-    if (roomSize(room.user(id)) === 0) await markGone("user", id);
+    if (roomSize(room.user(id)) === 0) {
+      await markGone("user", id);
+      await waitGone(id);
+    }
     return;
   }
   if (roomSize(room.astro(id)) > 0) return;

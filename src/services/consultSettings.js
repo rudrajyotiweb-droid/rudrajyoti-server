@@ -25,6 +25,13 @@ export const DEFAULT_CONSULT = {
   minPayout: 500,
   chatImageMaxMB: 5,
   maskContactsInChat: true,
+  /** Waiting list: devotees can queue for a busy astrologer and are rung in turn. */
+  waitlistEnabled: true,
+  waitlistMax: 10,
+  /** A devotee waiting longer than this is taken off the list. */
+  waitMaxMinutes: 60,
+  /** Length of a consultation used for wait estimates until the astrologer has 3+ sessions. */
+  typicalSessionMin: 10,
 };
 
 export const getConsultSettings = () => getSetting("consultation", DEFAULT_CONSULT);
@@ -43,6 +50,7 @@ export async function publicConsultConfig() {
     customRechargeMax: s.customRechargeMax,
     gstOnRechargePercent: s.gstOnRechargePercent,
     chatImageMaxMB: s.chatImageMaxMB,
+    waitlistEnabled: s.waitlistEnabled,
   };
 }
 

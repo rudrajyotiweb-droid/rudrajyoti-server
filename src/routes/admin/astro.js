@@ -475,6 +475,10 @@ const settingsBody = z
     minPayout: z.number().int().min(1).max(1_000_000),
     chatImageMaxMB: z.number().int().min(1).max(10),
     maskContactsInChat: z.boolean(),
+    waitlistEnabled: z.boolean().default(DEFAULT_CONSULT.waitlistEnabled),
+    waitlistMax: z.number().int().min(1).max(50).default(DEFAULT_CONSULT.waitlistMax),
+    waitMaxMinutes: z.number().int().min(5).max(240).default(DEFAULT_CONSULT.waitMaxMinutes),
+    typicalSessionMin: z.number().int().min(2).max(60).default(DEFAULT_CONSULT.typicalSessionMin),
   })
   .refine((s) => s.customRechargeMin <= s.customRechargeMax, { message: "Minimum recharge must be lower than the maximum", path: ["customRechargeMin"] })
   .refine((s) => s.rechargePacks.every((p) => p.amount >= s.customRechargeMin && p.amount <= s.customRechargeMax), { message: "Every pack must be within the custom recharge range", path: ["rechargePacks"] })

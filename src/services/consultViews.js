@@ -23,10 +23,18 @@ export function privateMediaUrl(key) {
 /* ───────── astrologers ───────── */
 export const displayName = (a) => a?.displayName || a?.name || "";
 
-export const presenceView = (a) => {
+/**
+ * Public presence. `busy` covers a live session AND a ringing request; `waiting` is the length of the
+ * waiting list and `waitMin` the estimated wait (minutes) for someone joining it now.
+ */
+export const presenceView = (a, now = Date.now()) => {
   const p = a?.presence ?? {};
   const online = !!p.online && a?.status === "Active" && !a?.deletedAt;
-  return { online, busy: online && !!p.busy, chat: online && !!p.chat, audio: online && !!p.audio, video: online && !!p.video };
+  const busy = online && (!!p.busy || !!p.ringing);
+  const waiting = online ? (p.waiting ?? 0) : 0;
+  const out = { online, busy, chat: online && !!p.chat, audio: online && !!p.audio, video: online && !!p.video, waiting };
+  if ((busy || waiting > 0) && p.freeAt) out.waitMin = Math.max(1, Math.ceil((new Date(p.freeAt).getTime() - now) / 60_000));
+  return out;
 };
 
 const rates = (a) => {
@@ -267,6 +275,24 @@ export const incomingView = (s, { maxMinutes, repeat }) => ({
   expiresAt: iso(s.expiresAt),
   repeat: !!repeat,
 });
+
+/** A devotee's place in a waiting list. */
+export const waitView = (w, { astrologer, position, total }) => ({
+  id: String(w._id),
+  status: w.status,
+  channel: w.channel,
+  astrologer: astrologer
+    ? { id: String(astrologer._id), slug: astrologer.slug, name: displayName(astrologer), photo: astrologer.photo || "", skills: astrologer.skills ?? [], gender: astrologer.gender, rate: astrologer.channels?.[w.channel]?.rate ?? 0 }
+    : { id: String(w.astrologer), slug: "", name: "Astrologer", photo: "", skills: [], gender: "Male", rate: 0 },
+  position,
+  total,
+  joinedAt: iso(w.createdAt),
+  etaAt: iso(w.etaAt),
+  serverNow: Date.now(),
+});
+
+/** Waiting list row for the astrologer (first name only). */
+export const queueItem = (w, position) => ({ id: String(w._id), position, userName: w.userName || "Devotee", channel: w.channel, joinedAt: iso(w.createdAt), etaAt: iso(w.etaAt), away: !!w.goneAt });
 
 /** Admin table row (populated user + astrologer). */
 export const adminSessionRow = (s) => ({

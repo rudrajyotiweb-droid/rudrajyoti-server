@@ -13,6 +13,7 @@ import { paymentLimiter } from "../middleware/security.js";
 import { validate, zId, zIdParam, zPage, zSlug } from "../middleware/validate.js";
 import { rtcToken } from "../services/agora.js";
 import { closeSession, recomputeRating, requestConsult } from "../services/consult.js";
+import { joinWait, leaveWait, myWait } from "../services/consultQueue.js";
 import { guardRefine } from "../services/textGuard.js";
 import { chatUpload, saveChatImage } from "../services/consultMedia.js";
 import { getConsultSettings, publicConsultConfig, rechargeQuote } from "../services/consultSettings.js";
@@ -233,6 +234,27 @@ r.get("/consult/history", validate({ query: zPage }), async (req, res) => {
     return { ...rest, durationSec: V.durationSec(s), hasTranscript: withChat.has(String(s._id)) };
   });
   res.json({ data, meta: pageMeta(total, pg) });
+});
+
+/* ───────── Waiting list ───────── */
+const zJoin = z.object({ astrologerId: zId, channel: z.enum(["chat", "audio", "video"]), intake: zIntake });
+
+/** The devotee's place in a waiting list (null when not waiting). */
+r.get("/consult/wait", async (req, res) => res.json({ data: await myWait(req.user._id) }));
+
+/** Joins a busy astrologer's waiting list → { wait }; if they are free it starts at once → { session }. */
+r.post("/consult/wait", startLimiter, validate({ body: zJoin }), async (req, res) => {
+  const { astrologerId, channel, intake } = req.valid.body;
+  if (intake.familyMemberId && !req.user.family.id(intake.familyMemberId)) throw ApiError.badRequest("Family member not found");
+  if (intake.tobUnknown) intake.tob = "";
+  const out = await joinWait({ user: req.user, astrologerId, channel, intake });
+  if (out.session) return res.status(201).json({ data: { session: await roomView(out.session.toObject(), req.user._id, { withMessages: false }) } });
+  res.status(201).json({ data: { wait: out.wait } });
+});
+
+r.post("/consult/wait/:id/leave", validate({ params: zIdParam }), async (req, res) => {
+  await leaveWait(req.user._id, req.valid.params.id);
+  res.json({ data: { ok: true } });
 });
 
 r.get("/consult/:id", validate({ params: zIdParam }), async (req, res) => {

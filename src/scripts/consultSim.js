@@ -181,7 +181,7 @@ await test("astrologer goes online over a socket; listing shows presence without
   aSock = await connect(aTok);
   const guest = await connect(null);
   const p = ok(await api("POST", "/astro/presence", { token: aTok, body: { online: true, chat: true, audio: true, video: true } }));
-  assert.deepEqual(p, { online: true, busy: false, chat: true, audio: true, video: true });
+  assert.deepEqual(p, { online: true, busy: false, chat: true, audio: true, video: true, waiting: 0 });
   const upd = await waitFor(guest, "presence:update", (x) => x.astrologerId === A.id);
   assert.equal(upd.presence.online, true);
   guest.disconnect();
@@ -523,6 +523,91 @@ await test("chat image: metadata stripped, private signed URL, cannot reuse anot
   const steal = await send(u1Sock, "chat:send", { sessionId: s2.id, clientId: "img-000002", type: "image", media: up.url });
   assert.ok(steal.error, "files are bound to their session");
   ok(await api("POST", `/consult/${s2.id}/end`, { token: U1 }));
+});
+
+await test("waiting list: busy while ringing, queue in order with estimates, turns ring automatically", async () => {
+  const [W1, W2, W3] = await Promise.all([devotee("9900000021", "Asha Das"), devotee("9900000022", "Bikram Pal"), devotee("9900000023", "Chandra Roy")]);
+  const [w1s, w2s, w3s] = await Promise.all([connect(W1), connect(W2), connect(W3)]);
+  await Promise.all([recharge(W1, 100), recharge(W2, 100), recharge(W3, 100)]);
+  const guest = await connect(null);
+  const join = (token, astrologerId = B.id) => api("POST", "/consult/wait", { token, body: { astrologerId, channel: "chat", intake: INTAKE } });
+
+  // a ringing request already shows the astrologer as busy to everyone
+  const s1 = await startChat(W1, B.id);
+  const upd = await waitFor(guest, "presence:update", (x) => x.astrologerId === B.id && x.presence.busy);
+  assert.equal(upd.presence.busy, true);
+  assert.equal(ok(await api("GET", "/astrologers/presence"))[B.id].busy, true, "busy while ringing");
+  const direct = await api("POST", "/consult", { token: W2, body: { astrologerId: B.id, channel: "chat", intake: INTAKE } });
+  assert.equal(direct.error.code, "ASTROLOGER_BUSY");
+  assert.equal(direct.error.details.canWait, true);
+
+  // join in order; each devotee knows their place and an estimate
+  const j2 = ok(await join(W2), 201).wait;
+  assert.deepEqual([j2.position, j2.total, j2.astrologer.id], [1, 1, B.id]);
+  assert.ok(Date.parse(j2.etaAt) >= Date.now() - 1000);
+  const j3 = ok(await join(W3), 201).wait;
+  assert.deepEqual([j3.position, j3.total], [2, 2]);
+  assert.ok(Date.parse(j3.etaAt) > Date.parse(j2.etaAt), "the second in line waits longer");
+  assert.equal(ok(await join(W2), 201).wait.id, j2.id, "joining twice keeps the same place");
+  assert.equal((await api("POST", "/consult", { token: W2, body: { astrologerId: A.id, channel: "chat", intake: INTAKE } })).error.code, "IN_WAITLIST");
+  const pub = ok(await api("GET", "/astrologers/presence"))[B.id];
+  assert.equal(pub.waiting, 2);
+  assert.ok(pub.waitMin >= 1, "listing shows the estimated wait");
+  assert.deepEqual(ok(await api("GET", "/astro/queue", { token: B.token })).map((x) => [x.position, x.userName]), [[1, "Bikram"], [2, "Chandra"]]);
+  const mine = ok(await api("GET", "/consult/wait", { token: W3 }));
+  assert.equal(mine.position, 2);
+  assert.ok(!JSON.stringify(mine).includes("9822222222"), "no astrologer contact details");
+
+  // the session ends → the first in line is rung automatically, the next moves up
+  ok(await api("POST", `/astro/consult/${s1.id}/accept`, { token: B.token }));
+  await units(1);
+  ok(await api("POST", `/consult/${s1.id}/end`, { token: W1 }));
+  const turn2 = await waitFor(w2s, "wait:turn", (x) => x.waitId === j2.id);
+  await waitFor(B.sock, "consult:incoming", (x) => x.sessionId === turn2.sessionId);
+  const s2 = await sessionDoc(turn2.sessionId);
+  assert.equal(s2.status, "requested");
+  assert.equal(String(s2.user), String((await M.ConsultWait.findById(j2.id).lean()).user));
+  await waitFor(w3s, "wait:update", (x) => x.waitId === j3.id && x.position === 1);
+  assert.equal(ok(await api("GET", "/consult/wait", { token: W2 })), null, "W2 is no longer waiting: their request rings");
+
+  // nobody can skip the line while it rings
+  assert.equal((await api("POST", "/consult", { token: W1, body: { astrologerId: B.id, channel: "chat", intake: INTAKE } })).error.code, "ASTROLOGER_BUSY");
+
+  // a declined turn moves on to the next devotee
+  ok(await api("POST", `/astro/consult/${turn2.sessionId}/reject`, { token: B.token }));
+  const turn3 = await waitFor(w3s, "wait:turn", (x) => x.waitId === j3.id);
+
+  // leaving: W1 queues behind W3's ringing request, then leaves
+  const j1 = ok(await join(W1), 201).wait;
+  assert.equal(j1.position, 1);
+  ok(await api("POST", `/consult/wait/${j1.id}/leave`, { token: W1 }));
+  await waitFor(w1s, "wait:ended", (x) => x.waitId === j1.id && x.reason === "left");
+  assert.equal(ok(await api("GET", "/astrologers/presence"))[B.id].waiting, 0);
+
+  // a devotee whose site is closed keeps the place but is skipped; the astrologer going offline closes the list
+  const j1b = ok(await join(W1), 201).wait;
+  const j2b = ok(await join(W2), 201).wait;
+  w1s.disconnect();
+  await sleep(600);
+  ok(await api("POST", `/consult/${turn3.sessionId}/cancel`, { token: W3 }));
+  const turn2b = await waitFor(w2s, "wait:turn", (x) => x.waitId === j2b.id);
+  assert.equal((await M.ConsultWait.findById(j1b.id).lean()).status, "waiting", "the away devotee keeps the place");
+  const j3b = ok(await join(W3), 201).wait;
+  ok(await api("POST", "/astro/presence", { token: B.token, body: { online: false } }));
+  await waitFor(w3s, "wait:ended", (x) => x.waitId === j3b.id && x.reason === "offline");
+  assert.equal((await M.ConsultWait.findById(j1b.id).lean()).endReason, "offline");
+  await sleep(3500); // W2's request is missed (ring timeout) while offline
+  assert.equal((await sessionDoc(turn2b.sessionId)).status, "missed");
+  ok(await api("POST", "/astro/presence", { token: B.token, body: { online: true, chat: true } }));
+  const free = ok(await api("GET", "/astrologers/presence"))[B.id];
+  assert.deepEqual([free.busy, free.waiting, free.waitMin], [false, 0, undefined]);
+
+  // safety net: a queued devotee of a free astrologer (event lost, restart) is rung by the job
+  const lost = await M.ConsultWait.create({ user: (await M.ConsultWait.findById(j2b.id).lean()).user, astrologer: B.id, channel: "chat", intake: INTAKE, userName: "Bikram", status: "waiting", open: true });
+  await runConsultJobOnce();
+  const turnJob = await waitFor(w2s, "wait:turn", (x) => x.waitId === String(lost._id));
+  ok(await api("POST", `/consult/${turnJob.sessionId}/cancel`, { token: W2 }));
+  for (const s of [w2s, w3s, guest]) s.disconnect();
 });
 
 await test("admin suspend during a live session: session ends, astrologer signed out and hidden", async () => {
