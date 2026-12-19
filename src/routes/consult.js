@@ -132,8 +132,25 @@ r.get("/wallet", async (req, res) => res.json({ data: { balance: await userBalan
 r.get("/wallet/txns", validate({ query: zPage }), async (req, res) => {
   const pg = paging(req.valid.query, { max: 100, def: 30 });
   const f = { ownerType: "User", owner: req.user._id };
-  const [list, total] = await Promise.all([WalletTxn.find(f).sort({ createdAt: -1, _id: -1 }).skip(pg.skip).limit(pg.limit).lean(), WalletTxn.countDocuments(f)]);
-  res.json({ data: list.map(V.userTxnView), meta: pageMeta(total, pg) });
+  // One row per consultation: its per-minute charges are summed (devotees asked "with whom, and how much in total").
+  // Every other ledger entry (recharge, bonus, refund, adjustment) stays its own row.
+  const key = { $cond: [{ $and: [{ $eq: ["$reason", "consult_charge"] }, { $ne: [{ $ifNull: ["$session", null] }, null] }] }, { s: "$session" }, { t: "$_id" }] };
+  const [groups, counted] = await Promise.all([
+    WalletTxn.aggregate([
+      { $match: f },
+      { $sort: { createdAt: 1, _id: 1 } },
+      { $group: { _id: key, first: { $first: "$$ROOT" }, last: { $last: "$$ROOT" }, amount: { $sum: "$amount" }, count: { $sum: 1 } } },
+      { $sort: { "last.createdAt": -1, "last._id": -1 } },
+      { $skip: pg.skip },
+      { $limit: pg.limit },
+    ]),
+    WalletTxn.aggregate([{ $match: f }, { $group: { _id: key } }, { $count: "n" }]),
+  ]);
+  const sessionIds = [...new Set(groups.map((g) => g.last.session).filter(Boolean).map(String))];
+  const sessions = new Map((await ConsultSession.find({ _id: { $in: sessionIds } }, { code: 1, channel: 1, rate: 1, astrologer: 1 }).lean()).map((s) => [String(s._id), s]));
+  const astroIds = [...new Set([...sessions.values()].map((s) => String(s.astrologer)))];
+  const astrologers = new Map((await Astrologer.find({ _id: { $in: astroIds } }, { name: 1, displayName: 1, slug: 1 }).lean()).map((a) => [String(a._id), a]));
+  res.json({ data: groups.map((g) => V.userTxnGroupView(g, sessions, astrologers)), meta: pageMeta(counted[0]?.n ?? 0, pg) });
 });
 
 // only same-site relative paths ("/astrologers/x?consult=chat"), never "//evil.com" or "https://…"

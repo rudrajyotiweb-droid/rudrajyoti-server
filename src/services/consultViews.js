@@ -334,4 +334,27 @@ export const userTxnView = (t) => ({
   sessionId: t.session ? String(t.session) : undefined,
 });
 
+/**
+ * Devotee wallet history row from the grouped ledger (`/wallet/txns`): all per-minute charges of one
+ * consultation arrive as one row `{ first, last, amount, count }`; other entries have count 1.
+ * `sessions` / `astrologers` are lookup maps by id; `consult` says with whom and how it was charged.
+ */
+export function userTxnGroupView(g, sessions, astrologers) {
+  const last = g.last;
+  const s = last.session ? sessions.get(String(last.session)) : undefined;
+  const a = s ? astrologers.get(String(s.astrologer)) : undefined;
+  const charge = last.reason === "consult_charge";
+  return {
+    ...userTxnView(last),
+    id: charge && s ? `cs_${String(s._id)}` : String(last._id),
+    amount: g.amount,
+    at: iso(last.createdAt),
+    firstAt: iso(g.first.createdAt),
+    minutes: charge ? g.count : undefined,
+    consult: s
+      ? { code: s.code, channel: s.channel, rate: s.rate, astrologer: { name: displayName(a) || "Astrologer", slug: a?.slug ?? "" } }
+      : undefined,
+  };
+}
+
 export const txnView = (t) => ({ id: String(t._id), type: t.type, reason: t.reason, amount: t.amount, balanceAfter: t.balanceAfter, at: iso(t.createdAt), note: t.note ?? "", ref: t.session ? String(t.session) : t.payout ? String(t.payout) : t.recharge ? String(t.recharge) : undefined });

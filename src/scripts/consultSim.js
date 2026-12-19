@@ -244,13 +244,17 @@ await test("chat: request → ring → accept → minute 1 charged at start", as
   assert.equal(pres[A.id].busy, true);
 });
 
-await test("chat messages: masking, dedupe by clientId, typing, read receipts", async () => {
+await test("chat messages: phone/contact refused, dedupe by clientId, typing, read receipts", async () => {
   acked(await send(u1Sock, "session:join", { sessionId: mainSession }));
   acked(await send(aSock, "session:join", { sessionId: mainSession }));
-  const m1 = await send(u1Sock, "chat:send", { sessionId: mainSession, clientId: "cli-000001", type: "text", text: "Namaste! call me on 98300 12345 or mail me@x.com. Born 21-03-1994 06:45" });
-  assert.ok(m1.message.text.includes("•••"));
-  assert.ok(!m1.message.text.includes("98300"));
-  assert.ok(m1.message.text.includes("21-03-1994 06:45"), "birth details are not masked");
+  // text guard (DECISIONS C-B20): phone numbers and contacts are refused, never masked
+  const phone = await send(u1Sock, "chat:send", { sessionId: mainSession, clientId: "cli-phone1", type: "text", text: "Namaste! call me on 98300 12345" });
+  assert.equal(phone.error?.code, "PHONE_BLOCKED");
+  const mail = await send(u1Sock, "chat:send", { sessionId: mainSession, clientId: "cli-mail01", type: "text", text: "mail me at me@x.com" });
+  assert.equal(mail.error?.code, "CONTACT_BLOCKED");
+  assert.equal(await M.ChatMessage.countDocuments({ session: mainSession, clientId: { $in: ["cli-phone1", "cli-mail01"] } }), 0, "refused messages are not stored");
+  const m1 = acked(await send(u1Sock, "chat:send", { sessionId: mainSession, clientId: "cli-000001", type: "text", text: "Namaste! Born 21-03-1994 06:45" }));
+  assert.ok(m1.message.text.includes("21-03-1994 06:45"), "birth details are not treated as a phone number");
   const again = await send(u1Sock, "chat:send", { sessionId: mainSession, clientId: "cli-000001", type: "text", text: "dup" });
   assert.equal(again.message.id, m1.message.id, "retry with same clientId returns the same message");
   const got = await waitFor(aSock, "chat:message", (x) => x.message.id === m1.message.id);
@@ -674,6 +678,14 @@ await test("history, transcripts and wallet ledger for both sides", async () => 
   assert.ok(h.data.some((x) => x.hasTranscript));
   const tx = ok(await api("GET", "/wallet/txns?limit=100", { token: U1 }));
   assert.ok(tx.every((t) => ["recharge", "bonus", "consultation", "refund", "adjustment"].includes(t.reason)));
+  // per-minute charges are grouped: one row per consultation, with whom and minutes × rate
+  const charges = tx.filter((t) => t.reason === "consultation");
+  assert.ok(charges.length > 0);
+  assert.equal(new Set(charges.map((t) => t.sessionId)).size, charges.length, "one row per consultation");
+  for (const t of charges) {
+    assert.ok(t.consult?.astrologer?.name, "row names the astrologer");
+    assert.equal(t.amount, t.minutes * t.consult.rate, "total = minutes × rate");
+  }
   ok(await api("GET", "/astro/sessions", { token: aTok }));
   ok(await api("GET", "/astro/dashboard", { token: aTok }));
   const earn = ok(await api("GET", "/astro/earnings", { token: aTok }));
